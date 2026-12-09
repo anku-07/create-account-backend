@@ -40,6 +40,7 @@ const protect = async (req, res, next) => {
     }
 
     req.user = user;
+    req.authExpiresAt = decoded.exp === undefined ? null : decoded.exp * 1000;
     return next();
   } catch (error) {
     if (error.name === 'JsonWebTokenError' || error.name === 'TokenExpiredError') {

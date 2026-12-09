@@ -57,7 +57,7 @@ Paths below start at the API origin. All five require authentication. Send `Cont
 
 **QR fields** are `upiUri` and `qrCode`. Use the returned PNG data URL directly. Validate frontend input as a positive INR amount with at most two decimal places; the backend formats a supplied positive finite amount to two decimals in the URI's `am` parameter. Passing `?amount=125.50` yields `am=125.50`. Leave the input blank for an open amount. Label the displayed QR using the returned URI so editing the input before submitting keeps the previous QR accurately labeled.
 
-Generating or scanning this QR provides payment instructions. This backend has no payment confirmation, deposit, transfer or history endpoint yet. Keep the balance server-sourced and avoid a “payment received” message on QR generation. The backend currently serves account details, balance and QR for both statuses. The user can reactivate a blocked account.
+Generating or scanning this QR provides payment instructions. Display the server balance and use the QR response to update the payment request. BankFlow ledger deposits use a separate endpoint. The backend serves account details, balance and QR for both statuses. The user can reactivate a blocked account. [Deposit API](../../PROJECT_CONTEXT.md#deposit-api)
 
 ### Error and recovery behavior
 
@@ -72,3 +72,19 @@ Errors normally return `{"success":false,"message":"…"}`. Use the HTTP status 
 | Network failure or `5xx` | Show a retryable error. A failed create response can occur after the account was saved. A fresh account read resolves whether it exists. |
 
 The backend contract is defined by the [account router](../../src/routes/accountRoutes.js), [controller](../../src/controllers/accountController.js), and [service](../../src/services/accountService.js).
+
+## Deposit money — copy-ready frontend prompt
+
+> Integrate BankFlow's deposit flow into the existing authenticated account area. Reuse the existing API client, session handling, and account state. Enable deposits for users with an active account.
+>
+> Accept an amount in rupees with up to two decimal places. Parse the whole rupees and fractional digits into integer paise. For example, ₹125.50 becomes 12550 and ₹0.01 becomes 1. Reject empty, zero, negative, malformed, or out-of-range amounts. Send `POST /api/transactions/deposit` with JSON `{"amount":12550}` and `Content-Type: application/json`. Use the existing access cookie or Bearer token. The session identifies the account.
+>
+> On `201`, update the displayed balance using `data.account.balance` (paise) or `data.account.balanceInRupees` (rupees). Use `data.transaction.id` as the deposit reference. The transaction also contains `amount` in paise, `type: "deposit"`, `status: "completed"`, and `createdAt`. Merge the returned account fields into the existing account state to preserve the QR and status.
+>
+> Keep one deposit request in flight per form. For `400`, show the amount error. For `401`, use the existing session refresh flow and retry once after successful refresh. For `403`, reload account details and show the blocked status. For `404`, reload account details and offer account creation if the account is missing. For `409`, explain that the resulting balance would exceed the supported limit.
+>
+> After a timeout, network failure, or server error, reload the balance and explain that the deposit could not be confirmed. Avoid automatically resending the POST because the original deposit may have committed. Treat the operation as a BankFlow ledger credit.
+>
+> Verify that a ₹125.50 deposit credits exactly 12550 paise, returns a transaction reference, and persists after reload. Also verify invalid amounts, blocked and missing accounts, session expiry, and that a double click sends a single request.
+
+[Deposit API request, response, and status codes](../../PROJECT_CONTEXT.md#deposit-api)

@@ -6,6 +6,8 @@ const cookieParser = require('cookie-parser');
 const connectDB = require('./src/config/db');
 const authRoutes = require('./src/routes/authRoutes');
 const accountRoutes = require('./src/routes/accountRoutes');
+const transactionRoutes = require('./src/routes/transactionRoutes');
+const notificationRoutes = require('./src/routes/notificationRoutes');
 const { notFound, errorHandler } = require('./src/middleware/errorMiddleware');
 
 const app = express();
@@ -36,6 +38,8 @@ app.get('/health', (req, res) => {
 // API routes
 app.use('/api/auth', authRoutes);
 app.use('/api/accounts', accountRoutes);
+app.use('/api/transactions', transactionRoutes);
+app.use('/api/notifications', notificationRoutes);
 
 // Error handling middleware
 app.use(notFound);
