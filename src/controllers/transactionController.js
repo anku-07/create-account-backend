@@ -23,7 +23,9 @@ const deposit = async (req, res, next) => {
 const transfer = async (req, res, next) => {
   try {
     const { toAccountNumber, amount } = req.body || {};
-    const data = await transactionService.transferMoney(req.user._id, toAccountNumber, amount);
+    const data = await transactionService.transferMoney(
+      req.user._id, toAccountNumber, amount, req.get('Idempotency-Key')
+    );
 
     return res.status(201).json({
       success: true,

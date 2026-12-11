@@ -7,9 +7,9 @@ const { setAuthCookies, clearAuthCookies } = require('../utils/authCookies');
  */
 const register = async (req, res, next) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password } = req.body ?? {};
 
-    if (!name || !email || !password) {
+    if ([name, email, password].some((value) => typeof value !== 'string' || !value)) {
       return next(new AppError('Name, email, and password are required', 400));
     }
 
@@ -31,9 +31,9 @@ const register = async (req, res, next) => {
  */
 const login = async (req, res, next) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body ?? {};
 
-    if (!email || !password) {
+    if ([email, password].some((value) => typeof value !== 'string' || !value)) {
       return next(new AppError('Email and password are required', 400));
     }
 

@@ -1,14 +1,8 @@
-const mongoose = require('mongoose');
 const Account = require('../models/Account');
 const Transaction = require('../models/Transaction');
-const User = require('../models/User');
 const AppError = require('../utils/AppError');
-
-const validateAmount = (amount) => {
-  if (!Number.isSafeInteger(amount) || amount < 1) {
-    throw new AppError('Amount must be a positive safe integer in paise', 400);
-  }
-};
+const { accountLedger, recordPosting, validateAmount, withPostingTransaction } = require('./postingService');
+const { transferToAccountNumber } = require('./transferService');
 
 const formatTransaction = (transaction) => ({
   id: transaction._id,
@@ -39,7 +33,7 @@ const formatTransactionResult = (transaction, account) => ({
 const depositMoney = async (userId, amount) => {
   validateAmount(amount);
 
-  return mongoose.connection.transaction(async (session) => {
+  return withPostingTransaction(async (session) => {
     const account = await Account.findOne({ userId }).session(session);
 
     if (!account) {
@@ -54,96 +48,23 @@ const depositMoney = async (userId, amount) => {
       throw new AppError('Deposit would exceed the supported balance limit', 409);
     }
 
+    const balanceBefore = account.balance;
     account.balance += amount;
     await account.save({ session });
 
-    // If saving the record fails, MongoDB also rolls back the balance update.
-    const transaction = await new Transaction({
+    const transaction = await recordPosting({
       toAccount: account._id,
       amount,
       type: 'deposit',
-      status: 'completed',
-    }).save({ session });
+    }, { ledgerAccountId: 'system:demo-funding' }, accountLedger(account, balanceBefore), session);
 
     return formatTransactionResult(transaction, account);
   });
 };
 
-/**
- * Move an amount in paise from the current user's account to another account.
- */
-const transferMoney = async (userId, toAccountNumber, amount) => {
-  validateAmount(amount);
-
-  if (typeof toAccountNumber !== 'string' || !/^\d{12}$/.test(toAccountNumber)) {
-    throw new AppError('Receiver account number must be a 12-digit string', 400);
-  }
-
-  return mongoose.connection.transaction(async (session) => {
-    const sender = await Account.findOne({ userId }).session(session);
-
-    if (!sender) {
-      throw new AppError('Bank account not found', 404);
-    }
-
-    if (sender.status !== 'active') {
-      throw new AppError('Only active accounts can send transfers', 403);
-    }
-
-    if (sender.accountNumber === toAccountNumber) {
-      throw new AppError('Cannot transfer money to your own account', 400);
-    }
-
-    const receiver = await Account.findOne({ accountNumber: toAccountNumber }).session(session);
-
-    if (!receiver) {
-      throw new AppError('Receiver account not found', 404);
-    }
-
-    if (receiver.status !== 'active') {
-      throw new AppError('Only active accounts can receive transfers', 403);
-    }
-
-    if (!Number.isSafeInteger(sender.balance)) {
-      throw new AppError('Sender balance is outside the supported range', 409);
-    }
-
-    if (sender.balance < amount) {
-      throw new AppError('Insufficient balance', 409);
-    }
-
-    if (!Number.isSafeInteger(receiver.balance) || receiver.balance > Number.MAX_SAFE_INTEGER - amount) {
-      throw new AppError('Transfer would exceed the receiver balance limit', 409);
-    }
-
-    const holders = await User.find({ _id: { $in: [sender.userId, receiver.userId] } })
-      .select('name')
-      .session(session)
-      .lean();
-    const senderHolder = holders.find((holder) => holder._id.equals(sender.userId));
-    const receiverHolder = holders.find((holder) => holder._id.equals(receiver.userId));
-    if (!senderHolder || !receiverHolder) {
-      throw new AppError('Account holder not found', 404);
-    }
-
-    sender.balance -= amount;
-    receiver.balance += amount;
-
-    // All three writes use the same session, so they commit or roll back together.
-    await sender.save({ session });
-    await receiver.save({ session });
-    const transaction = await new Transaction({
-      fromAccount: sender._id,
-      toAccount: receiver._id,
-      senderName: senderHolder.name,
-      receiverName: receiverHolder.name,
-      amount,
-      type: 'transfer',
-      status: 'completed',
-    }).save({ session });
-
-    return formatTransactionResult(transaction, sender);
-  });
+const transferMoney = async (userId, toAccountNumber, amount, key) => {
+  const { transaction, account } = await transferToAccountNumber(userId, toAccountNumber, amount, key);
+  return formatTransactionResult(transaction, account);
 };
 
 const parseDate = (value, field) => {

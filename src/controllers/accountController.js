@@ -71,7 +71,7 @@ const getBalance = async (req, res, next) => {
  */
 const updateStatus = async (req, res, next) => {
   try {
-    const { status } = req.body;
+    const status = req.body?.status;
 
     if (!status) {
       return next(new AppError('Status is required', 400));

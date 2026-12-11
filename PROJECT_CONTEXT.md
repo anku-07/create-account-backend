@@ -24,8 +24,10 @@ A modular Node.js + Express + MongoDB (Mongoose) digital banking backend (`creat
    - Transfer to another active BankFlow account by account number. Check the sender's available balance and save the debit, credit, and transaction record atomically.
 5. **Feature 5: Transaction History** — ✅ Implemented
    - List the signed-in user's deposits and transfers with debit or credit direction, transaction status, UTC date filters, and pagination.
-6. **Feature 6: Credit Notifications** — ✅ Implemented
-   - Live in-app notifications for deposits and incoming transfers. Transfers include both account holder names.
+6. **Feature 6: Transaction Notifications** — ✅ Implemented
+   - Live in-app notifications for deposits and incoming or outgoing transfers. Legacy direct-account-number transfers can include both account holder names.
+7. **Phase 4 fund transfers**
+   - Saved beneficiaries, masked recipient verification, idempotent transfers, UTC daily limits, balanced ledger postings and participant-only receipts. [Frontend handoff](docs/phase-4-transfers-handoff.md)
 
 ---
 
@@ -97,9 +99,14 @@ create-account-backend/
 | `POST` | `/api/transactions/deposit` | Deposit money | Yes | ✅ Implemented |
 | `POST` | `/api/transactions/transfer` | Transfer money | Yes | ✅ Implemented |
 | `GET` | `/api/transactions` | Transaction history | Yes | ✅ Implemented |
-| `GET` | `/api/notifications` | List recent credit notifications | Yes | ✅ Implemented |
-| `GET` | `/api/notifications/stream` | Stream new credit notifications | Yes | ✅ Implemented |
-| `PATCH` | `/api/notifications/:id/read` | Mark a credit notification as read | Yes | ✅ Implemented |
+| `GET` | `/api/notifications` | List recent transaction notifications | Yes | ✅ Implemented |
+| `GET` | `/api/notifications/stream` | Stream new transaction notifications | Yes | ✅ Implemented |
+| `PATCH` | `/api/notifications/:id/read` | Mark a transaction notification as read | Yes | ✅ Implemented |
+| `POST` | `/api/beneficiaries` | Verify and save a beneficiary | Yes | ✅ Implemented |
+| `GET` | `/api/beneficiaries` | List owned beneficiaries | Yes | ✅ Implemented |
+| `DELETE` | `/api/beneficiaries/:id` | Remove an owned beneficiary | Yes | ✅ Implemented |
+| `POST` | `/api/transfers` | Send to a beneficiary with an idempotency key | Yes | ✅ Implemented |
+| `GET` | `/api/transfers/:id` | Read a transfer receipt as a participant | Yes | ✅ Implemented |
 
 ---
 
@@ -157,7 +164,9 @@ Start with [transactionRoutes.js](src/routes/transactionRoutes.js), which checks
 
 This endpoint credits the BankFlow ledger directly. Each successful POST adds a deposit. Disable repeated submissions while a request is pending and avoid automatic POST retries after a timeout or connection failure because the first request may have committed.
 
-## Transfer API
+## Legacy transfer API
+
+New beneficiary-based transfers use the [Phase 4 API](docs/phase-4-transfers-handoff.md).
 
 Send `POST /api/transactions/transfer` with an access cookie or Bearer token and `Content-Type: application/json`. The signed-in user's account is the sender. Send the receiver's 12-digit account number as a string and the amount as a positive safe integer in paise. This request transfers ₹125.50.
 
@@ -177,9 +186,9 @@ Show the recipient's account holder name from `data.transaction.receiverName` on
 | `404` | The sender or receiver account could not be found. |
 | `409` | Insufficient sender balance or a balance beyond the supported integer range. |
 
-The [transfer service](src/services/transactionService.js) reads both accounts and checks the balances inside the database transaction. A failed credit or record write rolls back the debit. Sending the exact available balance is allowed.
+The [transfer service](src/services/transferService.js) checks both accounts, balances and UTC daily limits inside the database transaction. A failed credit or record write rolls back the debit. Sending the exact available balance is allowed within the configured transfer limits.
 
-For frontend integration, keep a single submission in flight. Update the balance from a successful response. After a timeout or network error, refresh the sender's balance and report that the transfer could not be confirmed. Avoid automatically resending the POST because the original request may have committed.
+An optional `Idempotency-Key` makes a repeated legacy request with the same payload return its original result. For a request submitted without a key, keep a single submission in flight and reconcile the balance and history after an ambiguous response before submitting again.
 
 ## Transaction history API
 
@@ -222,25 +231,27 @@ A successful request returns `200 OK`. The example shows an outgoing transfer fo
 
 Invalid filters return `400`, a missing or invalid session returns `401`, and a user who has yet to open an account gets `404`. A valid request with no matching rows returns `200` with an empty `transactions` array.
 
-## Credit notifications API
+## Transaction notifications API
 
-Both endpoints use the existing cookie or Bearer authentication. Each completed deposit or incoming transfer generates an in-app notification using the committed transaction record. Outgoing transfers appear in the sender's transaction history. Users without a bank account get an empty notification list.
+All three endpoints use the existing cookie or Bearer authentication. Each completed deposit or transfer generates a notification from the committed transaction record. The sender and receiver of a transfer get their own view of the same event and have independent read status. Users without a bank account get an empty notification list.
 
-`GET /api/notifications` returns the latest 50 credits, newest first, in `data.notifications`. Here is an example item for a transfer of ₹125.50.
+`GET /api/notifications` returns the latest 50 notifications, newest first, in `data.notifications`. Here is an example item for a transfer of ₹125.50.
 
 ```json
 {
   "id": "677117100000000000000003",
   "type": "transfer",
+  "direction": "credit",
   "title": "Money received",
   "amount": 12550,
   "senderName": "Asha Sharma",
+  "receiverName": "Dev Singh",
   "createdAt": "2025-01-15T10:00:00.000Z",
   "readAt": null
 }
 ```
 
-For a deposit, the title is `Deposit credited` and `senderName` is `null`. Existing transfers can also have a null sender name. The amount is in paise and `readAt: null` indicates an unread notification.
+Deposits have title `Deposit credited` and direction `credit`. Incoming transfers have title `Money received` and direction `credit`. Outgoing transfers have title `Money sent` and direction `debit`. Account holder names can be null for deposits and older transfers. The amount is in paise and `readAt: null` indicates an unread notification.
 
 Send `PATCH /api/notifications/:id/read` with an empty body. The API returns the updated item in `data.notification` and preserves the original read time on repeated calls. An invalid ID returns `400`. An unknown ID or one belonging to another account returns `404`.
 
@@ -250,11 +261,11 @@ Open `GET /api/notifications/stream` after the signed-in user has a BankFlow acc
 
 | SSE event | Frontend action |
 | --- | --- |
-| `ready` | Fetch `GET /api/notifications` to load saved notifications and recover any credits received while disconnected. |
+| `ready` | Fetch `GET /api/notifications` to load saved notifications and recover any transactions completed while disconnected. |
 | `notification` | Upsert the item by `id`. Show a toast for a new ID and refresh the account balance. |
 
 For cookie auth, open the stream with `new EventSource(apiOrigin + '/api/notifications/stream', { withCredentials: true })`. For Bearer auth, use a fetch-based SSE client that sends the `Authorization` header. Merge the list and stream by ID so a credit that appears in both paths produces one item. Mark an item read after the user opens it using the existing PATCH endpoint.
 
-A stream ends when its access token expires or after 15 minutes, whichever comes first. On disconnect, let a transient error reconnect with backoff. If authentication has expired, refresh through the existing session flow and reopen the stream. Close it on logout or account changes. Reconcile the latest 50 items on each `ready` event. The stream emits new credits as they commit and uses MongoDB change streams, so it shares the existing replica set or sharded cluster requirement.
+A stream ends when its access token expires or after 15 minutes, whichever comes first. On disconnect, let a transient error reconnect with backoff. If authentication has expired, refresh through the existing session flow and reopen the stream. Close it on logout or account changes. Reconcile the latest 50 items on each `ready` event. The stream emits new transactions as they commit and uses MongoDB change streams, so it shares the existing replica set or sharded cluster requirement.
 
-For a transfer receipt, use `data.transaction.receiverName`. For a received-money notification, use `senderName` when present.
+For receipts on `/api/transfers`, use the masked account endings. Use `receiverName` on the legacy transfer receipt and in outgoing notifications when present. Use `senderName` on incoming notifications when present.
